@@ -32,3 +32,14 @@ htmlcov/
 .idea/
 .DS_Store
 Thumbs.db
+
+# Terraform / Ansible (state and secrets must never be committed)
+terraform/.terraform/
+terraform/*.tfstate
+terraform/*.tfstate.*
+terraform/*.tfvars
+!terraform/terraform.tfvars.example
+terraform/crash.log
+ansible/inventory.ini
+ansible/group_vars/vault.yml
+.vault_pass

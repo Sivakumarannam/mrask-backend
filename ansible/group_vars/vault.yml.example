@@ -1,0 +1,7 @@
+---
+# Copy to vault.yml, fill in real values, then encrypt it:
+#   cp ansible/group_vars/vault.yml.example ansible/group_vars/vault.yml
+#   ansible-vault encrypt ansible/group_vars/vault.yml
+# Never commit an unencrypted vault.yml (it is git-ignored).
+vault_django_secret_key: "change-me-to-a-long-random-string-at-least-50-chars"
+vault_db_password: "change-me"

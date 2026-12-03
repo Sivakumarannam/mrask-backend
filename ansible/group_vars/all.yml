@@ -1,0 +1,18 @@
+---
+# Non-secret settings. Secrets go in vault.yml (see vault.yml.example).
+image_name: sivakumarannam/mrask-backend
+image_tag: latest
+
+app_network: mrask-net
+db_name: portfolio
+db_user: portfolio
+
+# Set these to your real hostnames / frontend URL.
+allowed_hosts: "localhost,127.0.0.1"
+cors_allowed_origins: "https://mrask-frontend.vercel.app"
+csrf_trusted_origins: "https://mrask-frontend.vercel.app"
+
+# Optional local LLM (an Ollama server reachable from the API container). Leave as is to use the extractive fallback.
+ollama_base_url: "http://localhost:11434"
+ollama_model: "qwen2.5:3b"
+ollama_read_timeout: "4"
