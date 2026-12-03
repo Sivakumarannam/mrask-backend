@@ -1,0 +1,16 @@
+.git
+.github
+.venv
+venv
+__pycache__
+*.pyc
+db.sqlite3
+.env
+.env.*
+!.env.example
+staticfiles
+terraform
+ansible
+Jenkinsfile
+docker-compose*.yml
+docs

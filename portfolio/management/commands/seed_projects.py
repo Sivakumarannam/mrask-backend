@@ -69,29 +69,31 @@ PROJECTS = [
     {
         'slug': 'rag-chatbot',
         'title': 'RAG Document Intelligence Studio',
-        'tagline': 'Chat with custom PDF/Text documents using local LLMs & FAISS vector search',
+        'tagline': 'Upload a PDF, DOCX or TXT file, ask a question, and get an answer with the passages it came from',
         'role': 'Generative AI & LLM Project',
         'summary': (
-            'An end-to-end Retrieval-Augmented Generation (RAG) system built with LangChain, local Ollama LLMs '
-            '(Qwen2.5/Llama3), Sentence-Transformers, and FAISS vector indexing. Enables multi-turn context-aware '
-            'Q&A on custom knowledge bases with streaming SSE tokens and grounded source citations.'
+            'A document question-answering service. You upload a PDF, DOCX or TXT file and ask a question; a Django REST backend '
+            'reads the file, splits it into overlapping chunks, ranks them against the question (embedding similarity when '
+            'sentence-transformers is installed, keyword ranking otherwise) and answers with a local LLM through Ollama (Qwen2.5) '
+            'when one is available, or with the best-matching sentences when it is not. The answer streams to the client over '
+            'server-sent events next to the source passages.'
         ),
         'highlights': [
-            'Ingests PDF and text documents, splits text into overlapping semantic chunks, and creates 384-dimensional dense embeddings',
-            'Performs real-time sub-millisecond vector similarity search using FAISS (IndexFlatIP / Cosine Similarity)',
-            'Streams LLM tokens in real-time to web and mobile clients via Server-Sent Events (SSE)',
-            'Displays grounded citations highlighting exact source paragraphs to prevent hallucinations',
-            'Self-hosted on-premise pipeline running with local Ollama, eliminating third-party cloud API costs',
+            'Reads PDF (pypdf), DOCX (python-docx) and TXT uploads, up to 10 MB',
+            'Splits the text into overlapping chunks of about 450 characters and searches the whole document, not just the start',
+            'Two retrieval modes: MiniLM embeddings with cosine similarity (optional) or BM25-style keyword ranking (default)',
+            'Optional local LLM through Ollama (qwen2.5:3b, temperature 0.2) with a prompt that restricts answers to the document text',
+            'Works without a model too: when Ollama is not reachable it returns the best-matching sentences, so the demo never dead-ends',
+            'Streams the answer over server-sent events and shows the matched passages for each question',
         ],
-        'stack': ['Python', 'LangChain', 'FAISS', 'Ollama', 'Qwen2.5', 'Sentence-Transformers', 'PyPDF', 'Django', 'React Native'],
+        'stack': ['Python', 'Django', 'Django REST Framework', 'pypdf', 'python-docx', 'Ollama (optional)', 'Qwen2.5 (optional)', 'Sentence-Transformers (optional)', 'React Native'],
         'steps': [
-            'Upload PDF or text document',
-            'Extract text via PyPDF reader',
-            'Split into overlapping semantic chunks',
-            'Generate embeddings with Sentence-Transformers',
-            'Index vectors into FAISS store',
-            'Cosine similarity retrieves top citations',
-            'LLM streams grounded answer via SSE',
+            'Upload a file and ask a question',
+            'Extract text from the PDF, DOCX or TXT file',
+            'Split into overlapping chunks across the whole document',
+            'Rank chunks against the question and keep the top 3 passages',
+            'Answer with a local LLM (Ollama) or with the best-matching sentences',
+            'Stream the answer and show the source passages',
         ],
         'github_url': 'https://github.com/Sivakumarannam/rag-chatbot-langchain-ollama',
         'demo_url': '',
@@ -104,24 +106,25 @@ PROJECTS = [
         'tagline': 'Geocoding resolver & meteorological forecast microservice',
         'role': 'Full-Stack Microservice',
         'summary': (
-            'A resilient weather microservice powered by Django REST Framework on Render and a cross-platform Expo client. '
-            'Resolves geographic coordinates via Open-Meteo geocoding, aggregates 5-day forecasts, implements scoped rate limiting, '
-            'and caches responses for high availability.'
+            'A small Django REST service that turns a city name into current conditions and a 5-day forecast. '
+            "It calls Open-Meteo's free Geocoding and Forecast APIs (no API key needed), converts WMO weather codes into "
+            'plain-language conditions, rate-limits each client, and is consumed by a cross-platform Expo client.'
         ),
         'highlights': [
-            'Fetches current weather, apparent temperature, humidity, wind speed, and 5-day daily forecast for any global city',
-            'Django REST Framework backend normalizes weather WMO codes into intuitive emojis and human-readable descriptions',
-            'Includes scoped throttling (30 req/min) to prevent abuse and protect downstream APIs',
-            'Seamless cross-platform UI built with custom glassmorphism design tokens running on Web, Android, and iOS',
+            'Returns current temperature, feels-like, humidity, wind speed and a 5-day min/max forecast for a city name',
+            'Two upstream calls per request: Open-Meteo Geocoding (city to latitude/longitude), then Open-Meteo Forecast',
+            'Maps WMO weather codes to readable descriptions and icons, so clients never deal with raw codes',
+            'Scoped throttling (30 requests/min per client) plus clear 400 / 404 / 502 errors and 8-second upstream timeouts',
+            'Expo / React Native client for web, Android and iOS',
         ],
         'stack': ['Python', 'Django', 'Django REST Framework', 'REST API', 'Open-Meteo', 'React Native', 'Expo'],
         'steps': [
-            'User queries city name',
-            'Django API checks cache & rate limits',
-            'Geocoding API resolves latitude & longitude',
-            'Open-Meteo retrieves hourly & daily forecast',
-            'Backend formats and serializes response JSON',
-            'Client renders interactive 5-day forecast card',
+            'Client sends a city name to /api/weather/',
+            'Django checks the rate limit (30 requests/min)',
+            'Open-Meteo Geocoding resolves the city to latitude and longitude',
+            'Open-Meteo Forecast returns current conditions and 5 daily forecasts',
+            'Backend maps WMO codes to descriptions and icons',
+            'Client renders the current weather and the 5-day forecast',
         ],
         'github_url': 'https://github.com/Sivakumarannam/weather_API_Backup',
         'demo_url': '',

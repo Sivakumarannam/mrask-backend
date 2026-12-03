@@ -42,6 +42,40 @@ class PortfolioAPITests(TestCase):
         response = self.client.get('/api/projects/non-existent-project/')
         self.assertEqual(response.status_code, 404)
 
+    def test_weather_endpoint_maps_open_meteo_response(self):
+        from unittest import mock
+
+        def fake_get(url, params=None, timeout=None):
+            resp = mock.Mock()
+            resp.raise_for_status = lambda: None
+            if 'geocoding' in url:
+                resp.json.return_value = {'results': [{'name': 'Guntur', 'country': 'India', 'latitude': 16.3, 'longitude': 80.4}]}
+            else:
+                resp.json.return_value = {
+                    'current': {'temperature_2m': 25.0, 'apparent_temperature': 29.0, 'relative_humidity_2m': 80, 'wind_speed_10m': 4.0, 'weather_code': 66},
+                    'daily': {'time': ['2026-01-01'], 'weather_code': [85], 'temperature_2m_min': [20.0], 'temperature_2m_max': [30.0]},
+                }
+            return resp
+
+        with mock.patch('portfolio.views.requests.get', side_effect=fake_get):
+            response = self.client.get('/api/weather/?city=Guntur')
+        self.assertEqual(response.status_code, 200)
+        data = response.json()
+        self.assertEqual(data['city'], 'Guntur')
+        self.assertEqual(data['description'], 'Freezing rain')
+        self.assertEqual(data['daily'][0]['description'], 'Snow showers')
+        self.assertEqual(data['daily'][0]['max'], 30.0)
+
+    def test_weather_unknown_city_returns_404(self):
+        from unittest import mock
+
+        resp = mock.Mock()
+        resp.raise_for_status = lambda: None
+        resp.json.return_value = {}
+        with mock.patch('portfolio.views.requests.get', return_value=resp):
+            response = self.client.get('/api/weather/?city=Nowhereville')
+        self.assertEqual(response.status_code, 404)
+
     def test_weather_endpoint_validation(self):
         response = self.client.get('/api/weather/')
         self.assertEqual(response.status_code, 400)
@@ -88,6 +122,23 @@ class PortfolioAPITests(TestCase):
         data = response.json()
         self.assertIn('answer', data)
         self.assertIn('chunks_used', data)
+
+    def test_rag_ask_finds_answer_deep_in_document(self):
+        filler = ' '.join(f'Section {i} describes general company background and history.' for i in range(60))
+        text = filler + ' Every full-time employee receives 24 days of paid leave per year. ' + filler
+        test_file = SimpleUploadedFile('policy.txt', text.encode(), content_type='text/plain')
+        response = self.client.post(
+            '/api/rag/ask/',
+            {'question': 'How many days of paid leave do employees get?', 'file': test_file},
+            format='multipart',
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertIn('24 days of paid leave', response.json()['answer'])
+
+    def test_rag_ask_summary_opens_with_document_start(self):
+        test_file = SimpleUploadedFile('doc.txt', b'Acme builds rockets. It was founded in 1999. Offices are in Texas.', content_type='text/plain')
+        response = self.client.post('/api/rag/ask/', {'question': 'Summarize this document.', 'file': test_file}, format='multipart')
+        self.assertIn('Acme builds rockets', response.json()['answer'])
 
     def test_health_check(self):
         response = self.client.get('/api/health/')

@@ -1,8 +1,10 @@
+import math
 import os
 import re
 import logging
 import smtplib
 import threading
+from collections import Counter
 from functools import lru_cache
 from io import BytesIO
 
@@ -55,15 +57,22 @@ WEATHER_CODES = {
     51: ('Light drizzle', '\U0001F326\ufe0f'),
     53: ('Drizzle', '\U0001F326\ufe0f'),
     55: ('Heavy drizzle', '\U0001F326\ufe0f'),
+    56: ('Freezing drizzle', '\U0001F326\ufe0f'),
+    57: ('Heavy freezing drizzle', '\U0001F326\ufe0f'),
     61: ('Light rain', '\U0001F327\ufe0f'),
     63: ('Rain', '\U0001F327\ufe0f'),
     65: ('Heavy rain', '\U0001F327\ufe0f'),
+    66: ('Freezing rain', '\U0001F327\ufe0f'),
+    67: ('Heavy freezing rain', '\U0001F327\ufe0f'),
     71: ('Light snow', '\u2744\ufe0f'),
     73: ('Snow', '\u2744\ufe0f'),
     75: ('Heavy snow', '\u2744\ufe0f'),
+    77: ('Snow grains', '\u2744\ufe0f'),
     80: ('Rain showers', '\U0001F326\ufe0f'),
     81: ('Rain showers', '\U0001F326\ufe0f'),
     82: ('Violent rain showers', '\U0001F327\ufe0f'),
+    85: ('Snow showers', '\u2744\ufe0f'),
+    86: ('Heavy snow showers', '\u2744\ufe0f'),
     95: ('Thunderstorm', '\u26c8\ufe0f'),
     96: ('Thunderstorm with hail', '\u26c8\ufe0f'),
     99: ('Thunderstorm with hail', '\u26c8\ufe0f'),
@@ -116,7 +125,7 @@ def extract_text(file_obj):
     return data.decode('utf-8', errors='replace')
 
 
-def split_into_chunks(text, chunk_size=220, overlap=40):
+def split_into_chunks(text, chunk_size=450, overlap=60, max_chunks=300):
     clean_text = re.sub(r'\s+', ' ', text).strip()
     if not clean_text:
         return []
@@ -138,7 +147,85 @@ def split_into_chunks(text, chunk_size=220, overlap=40):
             current = overflow.strip()
     if current:
         chunks.append(current)
-    return [chunk for chunk in chunks if chunk][:5]
+    return [chunk for chunk in chunks if chunk][:max_chunks]
+
+
+_STOPWORDS = frozenset(
+    'a an the and or but if then of to in on at by for with from as is are was were be been being it its this that these '
+    'those do does did has have had i you he she we they them his her our your their what which who whom whose when where '
+    'why how can could should would will shall may might must not no yes about into over under than so such there here '
+    'tell me please give list show any all some more most also just very'.split()
+)
+
+
+def _stem(word):
+    if len(word) > 5 and word.endswith('ies'):
+        return word[:-3] + 'y'
+    for suffix in ('ing', 'ed', 'es', 's'):
+        if len(word) > len(suffix) + 2 and word.endswith(suffix):
+            return word[: -len(suffix)]
+    return word
+
+
+def _tokens(text):
+    return [_stem(w) for w in re.findall(r'[a-z0-9]+', (text or '').lower()) if w not in _STOPWORDS and len(w) > 1]
+
+
+def _lexical_rank(question, chunks, top_k=3):
+    """BM25-style ranking over ALL chunks; used when sentence-transformers is not installed."""
+    query_terms = set(_tokens(question))
+    if not query_terms or not chunks:
+        return list(chunks[:top_k])
+    docs = [_tokens(c) for c in chunks]
+    n = len(docs)
+    avg_len = (sum(len(d) for d in docs) / n) or 1
+    doc_freq = Counter()
+    for d in docs:
+        doc_freq.update(set(d))
+    scores = []
+    for d in docs:
+        tf = Counter(d)
+        score = 0.0
+        for term in query_terms:
+            if term in tf:
+                idf = math.log(1 + (n - doc_freq[term] + 0.5) / (doc_freq[term] + 0.5))
+                score += idf * tf[term] * 2.2 / (tf[term] + 1.2 * (0.25 + 0.75 * len(d) / avg_len))
+        scores.append(score)
+    ranked = sorted(range(n), key=lambda i: scores[i], reverse=True)
+    picked = [i for i in ranked[:top_k] if scores[i] > 0]
+    return [chunks[i] for i in picked] if picked else []
+
+
+_SUMMARY_PATTERN = re.compile(r'summar|overview|key points|main points|highlights|what is (this|it) about|outline|tl;?dr', re.I)
+
+
+def _extractive_answer(question, selected, full_text):
+    """Answer without an LLM: pick the sentences that best match the question (or open with an overview)."""
+    clean = re.sub(r'\s+', ' ', full_text or '').strip()
+    if _SUMMARY_PATTERN.search(question or ''):
+        sentences = re.split(r'(?<=[.!?])\s+', clean)
+        overview = ' '.join(sentences[:5]).strip()
+        return overview[:900] + ('...' if len(overview) > 900 else '')
+
+    query_terms = set(_tokens(question))
+    candidates = []
+    for chunk in selected:
+        candidates.extend(s.strip() for s in re.split(r'(?<=[.!?])\s+', chunk) if s.strip())
+    seen, scored = set(), []
+    for order, sentence in enumerate(candidates):
+        if sentence in seen:
+            continue
+        seen.add(sentence)
+        overlap = len(query_terms & set(_tokens(sentence)))
+        if overlap:
+            scored.append((overlap, order, sentence))
+    if not scored:
+        return ''
+    best = sorted(scored, key=lambda x: (-x[0], x[1]))[:3]
+    # Keep only the sentences that match as well as the best one, in document order.
+    top = best[0][0]
+    kept = sorted((x for x in best if x[0] >= top), key=lambda x: x[1])
+    return ' '.join(x[2] for x in kept)
 
 
 @lru_cache(maxsize=1)
@@ -151,7 +238,7 @@ def _get_embed_model():
 
 def _build_semantic_context(question, chunks):
     if np is None or SentenceTransformer is None:
-        return chunks[:3]
+        return _lexical_rank(question, chunks) or list(chunks[:3])
 
     try:
         model = _get_embed_model()
@@ -169,13 +256,15 @@ def _build_semantic_context(question, chunks):
         ranked_indices = np.argsort(sims)[::-1]
         selected = [chunks[idx] for idx in ranked_indices[:3] if sims[idx] > 0.0]
         if not selected:
-            return chunks[:3]
+            return _lexical_rank(question, chunks) or list(chunks[:3])
         return selected
     except Exception:
-        return chunks[:3]
+        return _lexical_rank(question, chunks) or list(chunks[:3])
 
 
 OLLAMA_BASE_URL = os.environ.get('OLLAMA_BASE_URL', 'http://localhost:11434')
+# Seconds to wait for the next bytes from Ollama. A small CPU model may need much longer than 4s for its first token.
+OLLAMA_READ_TIMEOUT = float(os.environ.get('OLLAMA_READ_TIMEOUT', '4'))
 
 
 def normalize_question(question):
@@ -231,7 +320,7 @@ def _generate_with_ollama(question, chunks, full_text=''):
                 'stream': False,
                 'options': {'temperature': 0.2},
             },
-            timeout=(1.0, 4.0),
+            timeout=(1.0, OLLAMA_READ_TIMEOUT),
         )
         response.raise_for_status()
         payload = response.json()
@@ -254,10 +343,15 @@ def answer_from_chunks(question, chunks, full_text=''):
     if generated:
         return generated
 
-    fallback = context_text[:600].strip()
-    if len(fallback) >= 550:
-        fallback = fallback + '...'
-    return fallback or 'I could not find relevant content in the uploaded document. Please try a different PDF or ask a more specific question.'
+    extractive = _extractive_answer(question, selected, context_text)
+    if extractive:
+        return extractive
+    if selected:
+        return (
+            'I could not find a specific answer to that in the document. '
+            'The closest passage I found is: ' + (selected[0][:300].rstrip() + ('...' if len(selected[0]) > 300 else ''))
+        )
+    return 'I could not find relevant content in the uploaded document. Please try a different file or ask a more specific question.'
 
 
 class ProjectList(generics.ListAPIView):
@@ -642,7 +736,7 @@ class RAGStreamView(APIView):
                     f"{OLLAMA_BASE_URL.rstrip('/')}/api/generate",
                     json={'model': model_name, 'prompt': prompt, 'stream': True, 'options': {'temperature': 0.2}},
                     stream=True,
-                    timeout=(1.0, 4.0),
+                    timeout=(1.0, OLLAMA_READ_TIMEOUT),
                 ) as r:
                     if r.status_code == 200:
                         for line in r.iter_lines():
@@ -834,9 +928,9 @@ def generate_copilot_answer(message: str) -> tuple[str, list[str]]:
         answer = (
             "This portfolio is powered by **7 core production REST & SSE API endpoints** built with **Django REST Framework**:\n\n"
             "• **1. Project Catalog:** `GET /api/projects/` (Live PostgreSQL database with role & stack tags)\n"
-            "• **2. RAG Document Intelligence:** `POST /api/rag/stream/` & `POST /api/rag/ask/` (FAISS vector search & SSE token streaming)\n"
+            "• **2. RAG Document Intelligence:** `POST /api/rag/stream/` & `POST /api/rag/ask/` (chunk retrieval + optional Ollama LLM, SSE streaming)\n"
             "• **3. AI Copilot Chat:** `POST /api/copilot/stream/` & `POST /api/copilot/chat/` (Interactive streaming copilot with voice ready)\n"
-            "• **4. Weather Microservice:** `GET /api/weather/?city={name}` (Open-Meteo proxy with city normalization & caching)\n"
+            "• **4. Weather Microservice:** `GET /api/weather/?city={name}` (Open-Meteo geocoding + forecast proxy with WMO code mapping)\n"
             "• **5. Contact Dispatch:** `POST /api/contact/` (Honeypot-protected form with DB storage & background Gmail SMTP)\n"
             "• **6. System Health & DB Ping:** `GET /api/health/` (PostgreSQL live connection & engine stats)\n"
             "• **7. Edge Latency Benchmarks:** `GET /api/status/` (Roundtrip latency metrics)\n\n"
@@ -942,12 +1036,12 @@ def generate_copilot_answer(message: str) -> tuple[str, list[str]]:
     # 9. RAG Chatbot Project
     if any(k in q for k in ['rag', 'chatbot', 'ollama', 'faiss', 'pdf', 'document', 'vector', 'qwen', 'embed']):
         answer = (
-            "**RAG Chatbot** is Siva's on-premise Retrieval-Augmented Generation project:\n\n"
-            "1. **Document Ingestion:** Ingests PDF / Text documents and extracts content using `pypdf`.\n"
-            "2. **Semantic Chunking:** Splits text into 500-token chunks with context overlap.\n"
-            "3. **Dense Embeddings:** Embeds chunks using `sentence-transformers/all-MiniLM-L6-v2`.\n"
-            "4. **Vector Retrieval:** Indexes vectors in FAISS (and PostgreSQL `pgvector`) for sub-second cosine similarity search.\n"
-            "5. **Local Reasoning:** Uses local Ollama (Qwen2.5) with real-time SSE token streaming, ensuring 100% data privacy with zero cloud leak.\n\n"
+            "**RAG Document Intelligence Studio** answers questions about an uploaded file:\n\n"
+            "1. **Ingestion:** reads PDF (`pypdf`), DOCX (`python-docx`) and TXT files.\n"
+            "2. **Chunking:** splits the text into overlapping chunks of about 450 characters.\n"
+            "3. **Retrieval:** ranks chunks with `all-MiniLM-L6-v2` embeddings when installed, or BM25-style keyword ranking otherwise.\n"
+            "4. **Answering:** uses a local Ollama model (Qwen2.5) when one is reachable, otherwise returns the best-matching sentences.\n"
+            "5. **Streaming:** sends the answer and the source passages to the client over server-sent events.\n\n"
             "You can test it live under `/project/rag-chatbot`!"
         )
         suggestions = ['Tell me about the Weather App', 'What is his experience with Django?', 'How do I hire Siva?']
@@ -959,7 +1053,7 @@ def generate_copilot_answer(message: str) -> tuple[str, list[str]]:
             "**Weather App** is a full-stack microservice demonstration:\n\n"
             "• **Backend API:** Custom Django REST service (`/api/weather/`) resolving geocoding coordinates and aggregating meteorological data from Open-Meteo.\n"
             "• **Frontend Client:** React Native Web interface with animated weather cards, temperature conversions, and 5-day forecasts.\n"
-            "• **Resilience:** Features intelligent city normalization, rate limiting (30 req/min), and cached weather code descriptions.\n\n"
+            "• **Resilience:** Features intelligent city normalization, rate limiting (30 req/min), and WMO weather-code descriptions.\n\n"
             "You can test it live under `/project/weather-app`!"
         )
         suggestions = ['How does the RAG Chatbot work?', 'What is his full tech stack?', 'How do I contact him?']
